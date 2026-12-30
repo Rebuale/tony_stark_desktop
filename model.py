@@ -1,3 +1,7 @@
+import ctypes
+import math
+import time
+
 import cv2
 import mediapipe as mp
 from mediapipe.tasks import python
@@ -18,6 +22,67 @@ PUNTE = {4, 8, 12, 16, 20}
 BLU = (232, 115, 26)
 BLU_SCURO = (168, 77, 23)
 BIANCO = (255, 255, 255)
+TOLLERANZA_PINCH = 0.55
+TOLLERANZA_PINCH_RILASCIO = 0.8
+RAPPORTO_DITA_PUGNO = 0.9
+TEMPO_PUGNO = 1.0
+
+user32 = ctypes.windll.user32
+user32.SetProcessDPIAware()
+LARGHEZZA_SCHERMO = user32.GetSystemMetrics(0)
+ALTEZZA_SCHERMO = user32.GetSystemMetrics(1)
+
+
+def distanza(a, b):
+    return math.hypot(a.x - b.x, a.y - b.y)
+
+
+def scala_mano(landmarks):
+    return distanza(landmarks[0], landmarks[9])
+
+
+def pinch_destro(landmarks, scala, tolleranza=TOLLERANZA_PINCH):
+    return max(
+        distanza(landmarks[4], landmarks[8]),
+        distanza(landmarks[4], landmarks[12]),
+        distanza(landmarks[8], landmarks[12]),
+    ) <= scala * tolleranza
+
+
+def pinch_sinistro(landmarks, scala, tolleranza=TOLLERANZA_PINCH):
+    return distanza(landmarks[4], landmarks[8]) <= scala * tolleranza
+
+
+def pugno(landmarks):
+    dita = ((8, 6), (12, 10), (16, 14), (20, 18))
+    return all(
+        distanza(landmarks[punta], landmarks[0])
+        < distanza(landmarks[snodo], landmarks[0]) * RAPPORTO_DITA_PUGNO
+        for punta, snodo in dita
+    )
+
+
+def muovi_cursore(landmarks):
+    x = min(max(int(landmarks[0].x * LARGHEZZA_SCHERMO), 0), LARGHEZZA_SCHERMO - 1)
+    y = min(max(int(landmarks[0].y * ALTEZZA_SCHERMO), 0), ALTEZZA_SCHERMO - 1)
+    if not user32.SetCursorPos(x, y):
+        raise ctypes.WinError()
+
+
+def tasto_mouse(pulsante, premuto):
+    eventi = {
+        "sinistro": (0x0002, 0x0004),
+        "destro": (0x0008, 0x0010),
+    }
+    down, up = eventi[pulsante]
+    user32.mouse_event(down if premuto else up, 0, 0, 0, 0)
+
+
+def chiudi_finestra_attiva():
+    user32.keybd_event(0x12, 0, 0, 0)  # ALT down
+    user32.keybd_event(0x73, 0, 0, 0)  # F4 down
+    user32.keybd_event(0x73, 0, 2, 0)  # F4 up
+    user32.keybd_event(0x12, 0, 2, 0)  # ALT up
 
 
 def disegna_mano(frame, landmarks, mostra_numeri=True):
@@ -49,7 +114,15 @@ options = vision.HandLandmarkerOptions(
 
 with vision.HandLandmarker.create_from_options(options) as detector:
     cap = cv2.VideoCapture(0)
-    stato = {"mostra_numeri": True}
+    stato = {
+        "mostra_numeri": True,
+        "sinistro_premuto": False,
+        "destro_premuto": False,
+        "pugno": False,
+        "pugno_da": None,
+        "pugno_eseguito": False,
+        "gesto": "Nessun gesto",
+    }
 
     def gestisci_click(evento, x, y, _flags, _param):
         if evento == cv2.EVENT_LBUTTONDOWN and 10 <= x <= 190 and 10 <= y <= 50:
@@ -57,24 +130,96 @@ with vision.HandLandmarker.create_from_options(options) as detector:
 
     cv2.namedWindow("Mani")
     cv2.setMouseCallback("Mani", gestisci_click)
-    while cap.isOpened():
-        ok, frame = cap.read()
-        if not ok:
-            break
+    try:
+        while cap.isOpened():
+            ok, frame = cap.read()
+            if not ok:
+                break
 
-        frame = cv2.flip(frame, 1)
-        img = mp.Image(image_format=mp.ImageFormat.SRGB,
-                       data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-        for mano in detector.detect(img).hand_landmarks:
-            disegna_mano(frame, mano, stato["mostra_numeri"])
+            frame = cv2.flip(frame, 1)
+            img = mp.Image(image_format=mp.ImageFormat.SRGB,
+                           data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+            mani = detector.detect(img).hand_landmarks
 
-        etichetta = "Nascondi numeri" if stato["mostra_numeri"] else "Mostra numeri"
-        cv2.rectangle(frame, (10, 10), (190, 50), BLU_SCURO, -1)
-        cv2.putText(frame, etichetta, (20, 37), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55, BIANCO, 1, cv2.LINE_AA)
-        cv2.imshow("Mani", frame)
-        if cv2.waitKey(1) == 27:  # ESC per uscire
-            break
+            if mani:
+                mano = mani[0]
+                muovi_cursore(mano)
+                scala = scala_mano(mano)
+                if scala > 0:
+                    chiusa = pugno(mano)
+                    destro = pinch_destro(
+                        mano,
+                        scala,
+                        TOLLERANZA_PINCH_RILASCIO
+                        if stato["destro_premuto"] else TOLLERANZA_PINCH,
+                    ) and not chiusa
+                    sinistro = pinch_sinistro(
+                        mano,
+                        scala,
+                        TOLLERANZA_PINCH_RILASCIO
+                        if stato["sinistro_premuto"] else TOLLERANZA_PINCH,
+                    ) and not destro and not chiusa
 
-    cap.release()
-    cv2.destroyAllWindows()
+                    if destro and not stato["destro_premuto"]:
+                        tasto_mouse("destro", True)
+                        tasto_mouse("destro", False)
+                    stato["destro_premuto"] = destro
+
+                    if sinistro != stato["sinistro_premuto"]:
+                        tasto_mouse("sinistro", sinistro)
+                        stato["sinistro_premuto"] = sinistro
+
+                    if chiusa:
+                        if stato["pugno_da"] is None:
+                            stato["pugno_da"] = time.monotonic()
+                        elif (not stato["pugno_eseguito"]
+                              and time.monotonic() - stato["pugno_da"] >= TEMPO_PUGNO):
+                            chiudi_finestra_attiva()
+                            stato["pugno_eseguito"] = True
+                    else:
+                        stato["pugno_da"] = None
+                        stato["pugno_eseguito"] = False
+                    stato["pugno"] = chiusa
+                    stato["gesto"] = (
+                        "Pugno: mantieni 1s" if chiusa and not stato["pugno_eseguito"]
+                        else "Pugno" if chiusa
+                        else "Click destro" if destro
+                        else "Click sinistro" if sinistro
+                        else "Mano aperta"
+                    )
+                else:
+                    if stato["sinistro_premuto"]:
+                        tasto_mouse("sinistro", False)
+                        stato["sinistro_premuto"] = False
+                    stato["destro_premuto"] = False
+                    stato["pugno"] = False
+                    stato["pugno_da"] = None
+                    stato["pugno_eseguito"] = False
+                    stato["gesto"] = "Mano non rilevata"
+            else:
+                if stato["sinistro_premuto"]:
+                    tasto_mouse("sinistro", False)
+                    stato["sinistro_premuto"] = False
+                stato["destro_premuto"] = False
+                stato["pugno"] = False
+                stato["pugno_da"] = None
+                stato["pugno_eseguito"] = False
+                stato["gesto"] = "Mano non rilevata"
+
+            for mano in mani:
+                disegna_mano(frame, mano, stato["mostra_numeri"])
+
+            etichetta = "Nascondi numeri" if stato["mostra_numeri"] else "Mostra numeri"
+            cv2.rectangle(frame, (10, 10), (190, 50), BLU_SCURO, -1)
+            cv2.putText(frame, etichetta, (20, 37), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, BIANCO, 1, cv2.LINE_AA)
+            cv2.putText(frame, stato["gesto"], (10, 78), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.6, BLU_SCURO, 2, cv2.LINE_AA)
+            cv2.imshow("Mani", frame)
+            if cv2.waitKey(1) == 27:  # ESC per uscire
+                break
+    finally:
+        if stato["sinistro_premuto"]:
+            tasto_mouse("sinistro", False)
+        cap.release()
+        cv2.destroyAllWindows()
