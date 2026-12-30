@@ -22,12 +22,13 @@ PUNTE = {4, 8, 12, 16, 20}
 BLU = (232, 115, 26)
 BLU_SCURO = (168, 77, 23)
 BIANCO = (255, 255, 255)
-TOLLERANZA_PINCH = 0.55
+TOLLERANZA_PINCH = 0.40
 TOLLERANZA_PINCH_RILASCIO = 0.4
 RAPPORTO_DITA_PUGNO = 0.9
 TEMPO_PUGNO = 0.8
-GUADAGNO_CURSORE = 0.35
 ZONA_MORTA_CURSORE = 1.0
+TEMPO_RISPOSTA_CURSORE = 0.12
+VELOCITA_MASSIMA_CURSORE = 1600
 
 user32 = ctypes.windll.user32
 user32.SetProcessDPIAware()
@@ -67,22 +68,34 @@ def pugno(landmarks):
 class ControlloreCursore:
     def __init__(self):
         self.posizione = None
+        self.ultimo_aggiornamento = None
 
     def reset(self):
         self.posizione = None
+        self.ultimo_aggiornamento = None
 
     def aggiorna(self, x, y):
+        adesso = time.monotonic()
         if self.posizione is None:
             self.posizione = (float(x), float(y))
         else:
+            dt = min(max(adesso - self.ultimo_aggiornamento, 0.0), 0.05)
+            guadagno = 1 - math.exp(-dt / TEMPO_RISPOSTA_CURSORE)
+            spostamento_massimo = VELOCITA_MASSIMA_CURSORE * dt
             posizione_filtrata = []
             for corrente, obiettivo in zip(self.posizione, (x, y)):
                 errore = obiettivo - corrente
                 if abs(errore) > ZONA_MORTA_CURSORE:
-                    corrente += GUADAGNO_CURSORE * errore
+                    spostamento = guadagno * errore
+                    spostamento = math.copysign(
+                        min(abs(spostamento), spostamento_massimo),
+                        spostamento,
+                    )
+                    corrente += spostamento
                 posizione_filtrata.append(corrente)
             self.posizione = tuple(posizione_filtrata)
 
+        self.ultimo_aggiornamento = adesso
         return tuple(round(coordinata) for coordinata in self.posizione)
 
 
