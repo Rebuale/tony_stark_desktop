@@ -62,6 +62,7 @@ with vision.HandLandmarker.create_from_options(options) as detector:
         if not ok:
             break
 
+        frame = cv2.flip(frame, 1)
         img = mp.Image(image_format=mp.ImageFormat.SRGB,
                        data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         for mano in detector.detect(img).hand_landmarks:
