@@ -23,9 +23,9 @@ BLU = (232, 115, 26)
 BLU_SCURO = (168, 77, 23)
 BIANCO = (255, 255, 255)
 TOLLERANZA_PINCH = 0.55
-TOLLERANZA_PINCH_RILASCIO = 0.8
+TOLLERANZA_PINCH_RILASCIO = 0.4
 RAPPORTO_DITA_PUGNO = 0.9
-TEMPO_PUGNO = 1.0
+TEMPO_PUGNO = 0.8
 GUADAGNO_CURSORE = 0.35
 ZONA_MORTA_CURSORE = 1.0
 
@@ -86,9 +86,87 @@ class ControlloreCursore:
         return tuple(round(coordinata) for coordinata in self.posizione)
 
 
-def muovi_cursore(landmarks, controllore):
-    x = min(max(int(landmarks[0].x * LARGHEZZA_SCHERMO), 0), LARGHEZZA_SCHERMO - 1)
-    y = min(max(int(landmarks[0].y * ALTEZZA_SCHERMO), 0), ALTEZZA_SCHERMO - 1)
+class CalibrazioneCursore:
+    def __init__(self):
+        self.larghezza = None
+        self.altezza = None
+        self.bounds = None
+        self.angolo_trascinato = None
+
+    def inizializza(self, larghezza, altezza):
+        if self.bounds is not None:
+            return
+        larghezza_area = int(larghezza * 0.7)
+        altezza_area = int(altezza * 0.7)
+        sinistra = (larghezza - larghezza_area) // 2
+        alto = (altezza - altezza_area) // 2
+        self.larghezza = larghezza
+        self.altezza = altezza
+        self.bounds = (
+            sinistra,
+            alto,
+            sinistra + larghezza_area,
+            alto + altezza_area,
+        )
+
+    def angoli(self):
+        sinistra, alto, destra, basso = self.bounds
+        return (
+            (sinistra, alto),
+            (destra, alto),
+            (sinistra, basso),
+            (destra, basso),
+        )
+
+    def inizia_trascinamento(self, x, y):
+        for indice, (cx, cy) in enumerate(self.angoli()):
+            if math.hypot(x - cx, y - cy) <= 16:
+                self.angolo_trascinato = indice
+                return
+
+    def trascina(self, x, y):
+        if self.angolo_trascinato is None:
+            return
+
+        sinistra, alto, destra, basso = self.bounds
+        ancoraggi = ((destra, basso), (sinistra, basso),
+                     (destra, alto), (sinistra, alto))
+        ax, ay = ancoraggi[self.angolo_trascinato]
+        verso_x = -1 if self.angolo_trascinato in (0, 2) else 1
+        verso_y = -1 if self.angolo_trascinato in (0, 1) else 1
+        spazio_x = ax if verso_x < 0 else self.larghezza - ax
+        spazio_y = ay if verso_y < 0 else self.altezza - ay
+        larghezza = min(max(abs(x - ax), 40), spazio_x)
+        altezza = min(max(abs(y - ay), 40), spazio_y)
+        cx = ax + verso_x * larghezza
+        cy = ay + verso_y * altezza
+
+        if self.angolo_trascinato in (0, 2):
+            sinistra = cx
+        else:
+            destra = cx
+        if self.angolo_trascinato in (0, 1):
+            alto = cy
+        else:
+            basso = cy
+        self.bounds = (sinistra, alto, destra, basso)
+
+    def disegna(self, frame):
+        sinistra, alto, destra, basso = self.bounds
+        cv2.rectangle(frame, (sinistra, alto), (destra, basso), BLU, 2, cv2.LINE_AA)
+        for x, y in self.angoli():
+            cv2.circle(frame, (x, y), 9, BIANCO, -1, cv2.LINE_AA)
+            cv2.circle(frame, (x, y), 9, BLU_SCURO, 2, cv2.LINE_AA)
+
+
+def muovi_cursore(landmarks, controllore, calibrazione):
+    sinistra, alto, destra, basso = calibrazione.bounds
+    ampiezza = max(destra - sinistra, 1)
+    altezza = max(basso - alto, 1)
+    x_norm = (landmarks[0].x * calibrazione.larghezza - sinistra) / ampiezza
+    y_norm = (landmarks[0].y * calibrazione.altezza - alto) / altezza
+    x = min(max(int(x_norm * LARGHEZZA_SCHERMO), 0), LARGHEZZA_SCHERMO - 1)
+    y = min(max(int(y_norm * ALTEZZA_SCHERMO), 0), ALTEZZA_SCHERMO - 1)
     x, y = controllore.aggiorna(x, y)
     if not user32.SetCursorPos(x, y):
         raise ctypes.WinError()
@@ -149,11 +227,23 @@ with vision.HandLandmarker.create_from_options(options) as detector:
         "gesto": "Nessun gesto",
     }
     controllore_cursore = ControlloreCursore()
+    calibrazione = CalibrazioneCursore()
 
-    def gestisci_click(evento, x, y, _flags, _param):
-        if evento == cv2.EVENT_LBUTTONDOWN and 10 <= x <= 190 and 10 <= y <= 50:
-            stato["mostra_numeri"] = not stato["mostra_numeri"]
+    def gestisci_click(evento, x, y, flags, _param):
+        if evento == cv2.EVENT_LBUTTONDOWN:
+            if 10 <= x <= 190 and 10 <= y <= 50:
+                stato["mostra_numeri"] = not stato["mostra_numeri"]
+            elif 200 <= x <= 370 and 10 <= y <= 50:
+                stato["calibrazione_attiva"] = not stato["calibrazione_attiva"]
+            elif stato["calibrazione_attiva"]:
+                calibrazione.inizia_trascinamento(x, y)
+        elif evento == cv2.EVENT_MOUSEMOVE and flags & cv2.EVENT_FLAG_LBUTTON:
+            if stato["calibrazione_attiva"]:
+                calibrazione.trascina(x, y)
+        elif evento == cv2.EVENT_LBUTTONUP:
+            calibrazione.angolo_trascinato = None
 
+    stato["calibrazione_attiva"] = False
     cv2.namedWindow("Mani")
     cv2.setMouseCallback("Mani", gestisci_click)
     try:
@@ -163,13 +253,24 @@ with vision.HandLandmarker.create_from_options(options) as detector:
                 break
 
             frame = cv2.flip(frame, 1)
+            calibrazione.inizializza(frame.shape[1], frame.shape[0])
             img = mp.Image(image_format=mp.ImageFormat.SRGB,
                            data=cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
             mani = detector.detect(img).hand_landmarks
 
-            if mani:
+            if stato["calibrazione_attiva"]:
+                controllore_cursore.reset()
+                if stato["sinistro_premuto"]:
+                    tasto_mouse("sinistro", False)
+                    stato["sinistro_premuto"] = False
+                stato["destro_premuto"] = False
+                stato["pugno"] = False
+                stato["pugno_da"] = None
+                stato["pugno_eseguito"] = False
+                stato["gesto"] = "Trascina gli angoli per calibrare"
+            elif mani:
                 mano = mani[0]
-                muovi_cursore(mano, controllore_cursore)
+                muovi_cursore(mano, controllore_cursore, calibrazione)
                 scala = scala_mano(mano)
                 if scala > 0:
                     chiusa = pugno(mano)
@@ -241,6 +342,14 @@ with vision.HandLandmarker.create_from_options(options) as detector:
             cv2.rectangle(frame, (10, 10), (190, 50), BLU_SCURO, -1)
             cv2.putText(frame, etichetta, (20, 37), cv2.FONT_HERSHEY_SIMPLEX,
                         0.55, BIANCO, 1, cv2.LINE_AA)
+            etichetta_calibrazione = (
+                "Termina calibrazione" if stato["calibrazione_attiva"] else "Calibra cursore"
+            )
+            cv2.rectangle(frame, (200, 10), (370, 50), BLU_SCURO, -1)
+            cv2.putText(frame, etichetta_calibrazione, (207, 37),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.48, BIANCO, 1, cv2.LINE_AA)
+            if stato["calibrazione_attiva"]:
+                calibrazione.disegna(frame)
             cv2.putText(frame, stato["gesto"], (10, 78), cv2.FONT_HERSHEY_SIMPLEX,
                         0.6, BLU_SCURO, 2, cv2.LINE_AA)
             cv2.imshow("Mani", frame)
