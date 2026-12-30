@@ -26,6 +26,8 @@ TOLLERANZA_PINCH = 0.55
 TOLLERANZA_PINCH_RILASCIO = 0.8
 RAPPORTO_DITA_PUGNO = 0.9
 TEMPO_PUGNO = 1.0
+GUADAGNO_CURSORE = 0.35
+ZONA_MORTA_CURSORE = 1.0
 
 user32 = ctypes.windll.user32
 user32.SetProcessDPIAware()
@@ -62,9 +64,32 @@ def pugno(landmarks):
     )
 
 
-def muovi_cursore(landmarks):
+class ControlloreCursore:
+    def __init__(self):
+        self.posizione = None
+
+    def reset(self):
+        self.posizione = None
+
+    def aggiorna(self, x, y):
+        if self.posizione is None:
+            self.posizione = (float(x), float(y))
+        else:
+            posizione_filtrata = []
+            for corrente, obiettivo in zip(self.posizione, (x, y)):
+                errore = obiettivo - corrente
+                if abs(errore) > ZONA_MORTA_CURSORE:
+                    corrente += GUADAGNO_CURSORE * errore
+                posizione_filtrata.append(corrente)
+            self.posizione = tuple(posizione_filtrata)
+
+        return tuple(round(coordinata) for coordinata in self.posizione)
+
+
+def muovi_cursore(landmarks, controllore):
     x = min(max(int(landmarks[0].x * LARGHEZZA_SCHERMO), 0), LARGHEZZA_SCHERMO - 1)
     y = min(max(int(landmarks[0].y * ALTEZZA_SCHERMO), 0), ALTEZZA_SCHERMO - 1)
+    x, y = controllore.aggiorna(x, y)
     if not user32.SetCursorPos(x, y):
         raise ctypes.WinError()
 
@@ -123,6 +148,7 @@ with vision.HandLandmarker.create_from_options(options) as detector:
         "pugno_eseguito": False,
         "gesto": "Nessun gesto",
     }
+    controllore_cursore = ControlloreCursore()
 
     def gestisci_click(evento, x, y, _flags, _param):
         if evento == cv2.EVENT_LBUTTONDOWN and 10 <= x <= 190 and 10 <= y <= 50:
@@ -143,7 +169,7 @@ with vision.HandLandmarker.create_from_options(options) as detector:
 
             if mani:
                 mano = mani[0]
-                muovi_cursore(mano)
+                muovi_cursore(mano, controllore_cursore)
                 scala = scala_mano(mano)
                 if scala > 0:
                     chiusa = pugno(mano)
@@ -188,6 +214,7 @@ with vision.HandLandmarker.create_from_options(options) as detector:
                         else "Mano aperta"
                     )
                 else:
+                    controllore_cursore.reset()
                     if stato["sinistro_premuto"]:
                         tasto_mouse("sinistro", False)
                         stato["sinistro_premuto"] = False
@@ -197,6 +224,7 @@ with vision.HandLandmarker.create_from_options(options) as detector:
                     stato["pugno_eseguito"] = False
                     stato["gesto"] = "Mano non rilevata"
             else:
+                controllore_cursore.reset()
                 if stato["sinistro_premuto"]:
                     tasto_mouse("sinistro", False)
                     stato["sinistro_premuto"] = False
