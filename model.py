@@ -29,6 +29,7 @@ TOLLERANZA_PINCH_RILASCIO = 0.40  # più alta della pressione: evita click a raf
 RAPPORTO_DITA_PUGNO = 0.9
 TEMPO_PUGNO = 0.8
 TEMPO_CLICK_DESTRO = 0.2
+TEMPO_TRASCINAMENTO_SINISTRO = 0.2
 PIXEL_PER_SCATTO_SCROLL = 20
 ZONA_MORTA_CURSORE = 2
 TEMPO_RISPOSTA_CURSORE = 0.12
@@ -186,13 +187,16 @@ def minimizza_finestra_attiva():
 class ControlloreGesti:
     def __init__(self):
         self.sinistro_premuto = False
+        self.sinistro_mouse_premuto = False
         self.rilascia("Nessun gesto")
 
     def rilascia(self, gesto):
         """Rilascia il mouse e azzera lo stato dei gesti."""
-        if self.sinistro_premuto:
+        if self.sinistro_mouse_premuto:
             tasto_mouse("sinistro", False)
         self.sinistro_premuto = False
+        self.sinistro_mouse_premuto = False
+        self.sinistro_da = None
         self.destro_premuto = False
         self.destro_da = None
         self.scroll_destro = False
@@ -245,9 +249,22 @@ class ControlloreGesti:
             self.accumulo_scroll = 0
         self.destro_premuto = destro
 
-        if sinistro != self.sinistro_premuto:
-            tasto_mouse("sinistro", sinistro)
-            self.sinistro_premuto = sinistro
+        if sinistro and not self.sinistro_premuto:
+            self.sinistro_da = adesso
+        if sinistro:
+            if (not self.sinistro_mouse_premuto
+                    and adesso - self.sinistro_da >= TEMPO_TRASCINAMENTO_SINISTRO):
+                tasto_mouse("sinistro", True)
+                self.sinistro_mouse_premuto = True
+        elif self.sinistro_premuto:
+            if self.sinistro_mouse_premuto:
+                tasto_mouse("sinistro", False)
+                self.sinistro_mouse_premuto = False
+            else:
+                tasto_mouse("sinistro", True)
+                tasto_mouse("sinistro", False)
+            self.sinistro_da = None
+        self.sinistro_premuto = sinistro
 
         if chiusa:
             if self.pugno_da is None:
