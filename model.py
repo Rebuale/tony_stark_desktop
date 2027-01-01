@@ -30,9 +30,10 @@ RAPPORTO_DITA_PUGNO = 0.9
 TEMPO_PUGNO = 0.8
 TEMPO_CLICK_DESTRO = 0.2
 PIXEL_PER_SCATTO_SCROLL = 20
-ZONA_MORTA_CURSORE = 1.0
+ZONA_MORTA_CURSORE = 2
 TEMPO_RISPOSTA_CURSORE = 0.12
 VELOCITA_MASSIMA_CURSORE = 2500
+SW_MINIMIZE = 6
 
 LARGHEZZA_CAMERA, ALTEZZA_CAMERA = 640, 480
 MODELLO = Path(__file__).with_name("hand_landmarker.task")
@@ -178,6 +179,10 @@ def chiudi_finestra_attiva():
         user32.keybd_event(tasto, 0, flag, 0)
 
 
+def minimizza_finestra_attiva():
+    user32.ShowWindow(user32.GetForegroundWindow(), SW_MINIMIZE)
+
+
 class ControlloreGesti:
     def __init__(self):
         self.sinistro_premuto = False
@@ -246,12 +251,17 @@ class ControlloreGesti:
 
         if chiusa:
             if self.pugno_da is None:
-                self.pugno_da = time.monotonic()
-            elif not self.pugno_eseguito and time.monotonic() - self.pugno_da >= TEMPO_PUGNO:
+                self.pugno_da = adesso
+            elif not self.pugno_eseguito and adesso - self.pugno_da >= TEMPO_PUGNO:
                 chiudi_finestra_attiva()
                 self.pugno_eseguito = True
             self.gesto = "Pugno" if self.pugno_eseguito else "Pugno: mantieni"
         else:
+            if self.pugno_da is not None and not self.pugno_eseguito:
+                if adesso - self.pugno_da < TEMPO_PUGNO:
+                    minimizza_finestra_attiva()
+                else:
+                    chiudi_finestra_attiva()
             self.pugno_da = None
             self.pugno_eseguito = False
             self.gesto = ("Scroll" if destro and self.scroll_destro
