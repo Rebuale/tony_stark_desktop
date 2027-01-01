@@ -39,8 +39,10 @@ MODELLO = Path(__file__).with_name("hand_landmarker.task")
 
 user32 = ctypes.windll.user32
 user32.SetProcessDPIAware()
-LARGHEZZA_SCHERMO = user32.GetSystemMetrics(0)
-ALTEZZA_SCHERMO = user32.GetSystemMetrics(1)
+ORIGINE_SCHERMO_X = user32.GetSystemMetrics(76)
+ORIGINE_SCHERMO_Y = user32.GetSystemMetrics(77)
+LARGHEZZA_SCHERMO = user32.GetSystemMetrics(78)
+ALTEZZA_SCHERMO = user32.GetSystemMetrics(79)
 
 
 def pinch_destro(p, soglia):
@@ -154,8 +156,10 @@ def muovi_cursore(landmarks, controllore, calibrazione):
     sinistra, alto, destra, basso = calibrazione.bounds
     x_norm = (landmarks[0].x * calibrazione.larghezza - sinistra) / max(destra - sinistra, 1)
     y_norm = (landmarks[0].y * calibrazione.altezza - alto) / max(basso - alto, 1)
-    x = min(max(int(x_norm * LARGHEZZA_SCHERMO), 0), LARGHEZZA_SCHERMO - 1)
-    y = min(max(int(y_norm * ALTEZZA_SCHERMO), 0), ALTEZZA_SCHERMO - 1)
+    x = ORIGINE_SCHERMO_X + min(
+        max(int(x_norm * LARGHEZZA_SCHERMO), 0), LARGHEZZA_SCHERMO - 1)
+    y = ORIGINE_SCHERMO_Y + min(
+        max(int(y_norm * ALTEZZA_SCHERMO), 0), ALTEZZA_SCHERMO - 1)
     # Se Windows rifiuta lo spostamento (es. schermata di blocco) non si esce
     user32.SetCursorPos(*controllore.aggiorna(x, y))
 
